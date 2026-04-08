@@ -7,7 +7,9 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
 };
-use std::io;
+use std::env;
+use std::io::{self, BufRead, BufReader};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 enum Msg {
@@ -24,6 +26,7 @@ pub struct App {
     scroll_offset: u16,
     should_quit: bool,
     animation: Option<(usize, Instant)>,
+    stream_rx: Option<(usize, Receiver<Result<String, String>>)>,
 }
 
 impl App {
@@ -48,25 +51,107 @@ impl App {
             scroll_offset: 0,
             should_quit: false,
             animation: None,
+            stream_rx: None,
         }
     }
-    fn tell(&mut self, _msg: &str) {
+    fn tell(&mut self, msg: &str) {
         let idx = self.messages.len();
         self.messages.push(Msg::System("⠋ Thinking...".into()));
         self.animation = Some((idx, Instant::now()));
+
+        let (tx, rx) = mpsc::channel();
+        self.stream_rx = Some((idx, rx));
+
+        let user_input = msg.to_string();
+        std::thread::spawn(move || {
+            let api_key = env::var("DEEPSEEK_API_KEY").unwrap_or_default();
+            let body = serde_json::json!({
+                "model": "deepseek-chat",
+                "stream": true,
+                "messages": [
+                    {"role": "system", "content": "You are a terse robot who answers in 10 words or less."},
+                    {"role": "user", "content": user_input}
+                ]
+            });
+
+            let body_bytes = serde_json::to_vec(&body).unwrap();
+            let resp = ureq::post("https://api.deepseek.com/chat/completions")
+                .header("Authorization", &format!("Bearer {}", api_key))
+                .header("Content-Type", "application/json")
+                .send(&body_bytes);
+
+            let reader = match resp {
+                Ok(r) => BufReader::new(r.into_body().into_reader()),
+                Err(e) => {
+                    let _ = tx.send(Err(format!("API request failed: {}", e)));
+                    return;
+                }
+            };
+
+            for line in reader.lines() {
+                let line = match line {
+                    Ok(l) => l,
+                    Err(_) => break,
+                };
+                let Some(data) = line.strip_prefix("data: ") else {
+                    continue;
+                };
+                if data == "[DONE]" {
+                    break;
+                }
+                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                    if let Some(content) = parsed["choices"][0]["delta"]["content"].as_str() {
+                        if tx.send(Ok(content.to_string())).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
     }
 
     fn tick_animation(&mut self) {
+        // Drain any streamed tokens
+        if let Some((idx, ref rx)) = self.stream_rx {
+            let mut got_token = false;
+            while let Ok(result) = rx.try_recv() {
+                match result {
+                    Ok(token) => {
+                        if !got_token && self.animation.is_some() {
+                            // First token: replace the spinner with it
+                            self.messages[idx] = Msg::System(token);
+                            self.animation = None;
+                            got_token = true;
+                        } else {
+                            if let Msg::System(ref mut s) = self.messages[idx] {
+                                s.push_str(&token);
+                            }
+                            got_token = true;
+                        }
+                    }
+                    Err(e) => {
+                        self.messages[idx] = Msg::System(e);
+                        self.animation = None;
+                        self.stream_rx = None;
+                        return;
+                    }
+                }
+            }
+            // Check if channel is closed (sender dropped) and no animation running
+            if !got_token && self.animation.is_none() {
+                // Channel might be closed — check by seeing if sender is gone
+                if rx.try_recv().is_err() {
+                    // Disconnected or empty; if animation is already gone, stream is done
+                }
+            }
+        }
+
+        // Spin the animation if still waiting for first token
         if let Some((idx, started)) = self.animation {
             let elapsed = started.elapsed();
-            if elapsed >= Duration::from_secs(3) {
-                self.messages[idx] = Msg::System("not found".into());
-                self.animation = None;
-            } else {
-                const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-                let frame = FRAMES[(elapsed.as_millis() / 100) as usize % FRAMES.len()];
-                self.messages[idx] = Msg::System(format!("{} Thinking...", frame));
-            }
+            const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            let frame = FRAMES[(elapsed.as_millis() / 100) as usize % FRAMES.len()];
+            self.messages[idx] = Msg::System(format!("{} Thinking...", frame));
         }
     }
     fn command(&mut self, cmd: &str) {
