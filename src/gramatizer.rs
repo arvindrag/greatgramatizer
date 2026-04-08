@@ -1,26 +1,31 @@
 use std::env;
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::sync::mpsc;
 
 pub struct Gramatizer {
+    pub path: PathBuf,
     api_key: String,
     api_url: String,
 }
 
 impl Gramatizer {
-    pub fn new() -> Self {
+    pub fn new(path: PathBuf) -> Self {
         Self {
+            path,
             api_key: env::var("DEEPSEEK_API_KEY").unwrap_or_default(),
             api_url: "https://api.deepseek.com/chat/completions".to_string(),
         }
     }
 
     pub fn state(&self) -> Vec<String> {
+        let mut lines = vec![format!("📄 {}", self.path.display())];
         if self.api_key.is_empty() {
-            vec!["DEEPSEEK_API_KEY not set".to_string()]
+            lines.push("DEEPSEEK_API_KEY not set".to_string());
         } else {
-            vec!["Ready".to_string()]
+            lines.push("Ready".to_string());
         }
+        lines
     }
 
     pub fn ask(&mut self, msg: &str, tx: mpsc::Sender<Result<String, String>>) {

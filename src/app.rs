@@ -21,7 +21,6 @@ enum Msg {
 }
 
 pub struct App {
-    path: PathBuf,
     input: String,
     cursor: usize,
     messages: Vec<Msg>,
@@ -37,7 +36,6 @@ pub struct App {
 impl App {
     pub fn new(path: PathBuf) -> Self {
         Self {
-            path,
             input: String::new(),
             cursor: 0,
             messages: vec![
@@ -58,7 +56,7 @@ impl App {
             should_quit: false,
             animation: None,
             stream_rx: None,
-            gramatizer: Gramatizer::new(),
+            gramatizer: Gramatizer::new(path),
             history_cursor: None,
             saved_input: String::new(),
         }
