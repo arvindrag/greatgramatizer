@@ -1,14 +1,15 @@
+use crate::gramatizer::Gramatizer;
 use crossterm::event::{self, Event, KeyCode, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::{
     Frame, Terminal,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     prelude::CrosstermBackend,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
-use std::env;
-use std::io::{self, BufRead, BufReader};
+use std::io;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,7 @@ enum Msg {
 }
 
 pub struct App {
+    path: PathBuf,
     input: String,
     cursor: usize,
     messages: Vec<Msg>,
@@ -27,11 +29,15 @@ pub struct App {
     should_quit: bool,
     animation: Option<(usize, Instant)>,
     stream_rx: Option<(usize, Receiver<Result<String, String>>)>,
+    gramatizer: Gramatizer,
+    history_cursor: Option<usize>, // index into history(), None = current input
+    saved_input: String,           // input saved when history nav starts
 }
 
 impl App {
-    pub fn new() -> Self {
+    pub fn new(path: PathBuf) -> Self {
         Self {
+            path,
             input: String::new(),
             cursor: 0,
             messages: vec![
@@ -46,12 +52,15 @@ impl App {
                 Msg::Intro("│      ▐█▝▘▝▘▝▘▝▘▝▘▝▘▝▘▝▘ █▌     │".into()),
                 Msg::Intro("│      ▝▜▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▛▘     │".into()),
                 Msg::Intro("└────────────────────────────────┘".into()),
-                Msg::Intro("Let's get started writing!".into()),
+                Msg::System("Let's get started writing!".into()),
             ],
             scroll_offset: 0,
             should_quit: false,
             animation: None,
             stream_rx: None,
+            gramatizer: Gramatizer::new(),
+            history_cursor: None,
+            saved_input: String::new(),
         }
     }
     fn tell(&mut self, msg: &str) {
@@ -63,51 +72,7 @@ impl App {
         self.stream_rx = Some((idx, rx));
 
         let user_input = msg.to_string();
-        std::thread::spawn(move || {
-            let api_key = env::var("DEEPSEEK_API_KEY").unwrap_or_default();
-            let body = serde_json::json!({
-                "model": "deepseek-chat",
-                "stream": true,
-                "messages": [
-                    {"role": "system", "content": "You are a terse robot who answers in 10 words or less."},
-                    {"role": "user", "content": user_input}
-                ]
-            });
-
-            let body_bytes = serde_json::to_vec(&body).unwrap();
-            let resp = ureq::post("https://api.deepseek.com/chat/completions")
-                .header("Authorization", &format!("Bearer {}", api_key))
-                .header("Content-Type", "application/json")
-                .send(&body_bytes);
-
-            let reader = match resp {
-                Ok(r) => BufReader::new(r.into_body().into_reader()),
-                Err(e) => {
-                    let _ = tx.send(Err(format!("API request failed: {}", e)));
-                    return;
-                }
-            };
-
-            for line in reader.lines() {
-                let line = match line {
-                    Ok(l) => l,
-                    Err(_) => break,
-                };
-                let Some(data) = line.strip_prefix("data: ") else {
-                    continue;
-                };
-                if data == "[DONE]" {
-                    break;
-                }
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
-                    if let Some(content) = parsed["choices"][0]["delta"]["content"].as_str() {
-                        if tx.send(Ok(content.to_string())).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
+        self.gramatizer.ask(&user_input, tx);
     }
 
     fn tick_animation(&mut self) {
@@ -149,7 +114,7 @@ impl App {
         // Spin the animation if still waiting for first token
         if let Some((idx, started)) = self.animation {
             let elapsed = started.elapsed();
-            const FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            const FRAMES: &[&str] = &["✎   ", ".✎  ", "..✎ ", "...✎", "..✎ ", ".✎  ", "✎   "];
             let frame = FRAMES[(elapsed.as_millis() / 100) as usize % FRAMES.len()];
             self.messages[idx] = Msg::System(format!("{} Thinking...", frame));
         }
@@ -161,9 +126,56 @@ impl App {
         }
     }
 
+    fn history(&self) -> Vec<String> {
+        self.messages
+            .iter()
+            .filter_map(|m| match m {
+                Msg::User(s) | Msg::Command(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn history_up(&mut self) {
+        let hist = self.history();
+        if hist.is_empty() {
+            return;
+        }
+        let next = match self.history_cursor {
+            None => {
+                self.saved_input = self.input.clone();
+                hist.len() - 1
+            }
+            Some(0) => 0,
+            Some(i) => i - 1,
+        };
+        self.history_cursor = Some(next);
+        self.input = hist[next].clone();
+        self.cursor = self.input.len();
+    }
+
+    fn history_down(&mut self) {
+        match self.history_cursor {
+            None => {}
+            Some(i) => {
+                let hist = self.history();
+                if i + 1 < hist.len() {
+                    self.history_cursor = Some(i + 1);
+                    self.input = hist[i + 1].clone();
+                } else {
+                    self.history_cursor = None;
+                    self.input = self.saved_input.clone();
+                }
+                self.cursor = self.input.len();
+            }
+        }
+    }
+
     fn submit(&mut self) {
         if !self.input.is_empty() {
             let msgstring: String = self.input.drain(..).collect();
+            self.history_cursor = None;
+            self.saved_input.clear();
             if msgstring.starts_with("/") {
                 self.messages.push(Msg::Command(msgstring.clone()));
                 self.command(msgstring.as_str());
@@ -212,8 +224,8 @@ impl App {
                         self.cursor += 1;
                     }
                 }
-                (_, KeyCode::Up) => self.scroll_up(1),
-                (_, KeyCode::Down) => self.scroll_down(1),
+                (_, KeyCode::Up) => self.history_up(),
+                (_, KeyCode::Down) => self.history_down(),
                 (_, KeyCode::PageUp) => self.scroll_up(10),
                 (_, KeyCode::PageDown) => self.scroll_down(10),
                 (_, KeyCode::Home) => self.cursor = 0,
@@ -243,15 +255,16 @@ impl App {
             .iter()
             .map(|m| match m {
                 Msg::User(s) => Line::from(Span::styled(
-                    format!("> {}", s),
+                    format!("✒ {}", s),
                     Style::default().fg(Color::White),
                 )),
                 Msg::Command(s) => {
                     Line::from(Span::styled(s.as_str(), Style::default().fg(Color::Green)))
                 }
-                Msg::System(s) => {
-                    Line::from(Span::styled(s.as_str(), Style::default().fg(Color::Gray)))
-                }
+                Msg::System(s) => Line::from(Span::styled(
+                    format!("✎ {}", s),
+                    Style::default().fg(Color::Gray),
+                )),
                 Msg::Intro(s) => {
                     Line::from(Span::styled(s.as_str(), Style::default().fg(Color::Cyan)))
                 }
@@ -281,6 +294,38 @@ impl App {
             .scroll((scroll, 0));
 
         frame.render_widget(content_widget, chunks[0]);
+
+        // --- Status panel overlay (top-right, 1/3 height x 1/4 width) ---
+        let area = chunks[0];
+        let overlay_w = area.width / 4;
+        let overlay_h = area.height / 3;
+        let overlay_rect = Rect::new(
+            area.x + area.width - overlay_w,
+            area.y,
+            overlay_w,
+            overlay_h,
+        );
+
+        let status_lines: Vec<Line> = self
+            .gramatizer
+            .state()
+            .into_iter()
+            .map(|s| Line::from(Span::styled(s, Style::default().fg(Color::Yellow))))
+            .collect();
+
+        let status_block = Block::default()
+            .title(" Status ")
+            .title_style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::DarkGray));
+
+        let status_widget = Paragraph::new(status_lines).block(status_block);
+        frame.render_widget(Clear, overlay_rect);
+        frame.render_widget(status_widget, overlay_rect);
 
         // --- Input box ---
         let input_block = Block::default()
