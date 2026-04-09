@@ -1,0 +1,9 @@
+{
+  "id": "gramatizer",
+  "name": "Gramatizer",
+  "version": "1.0.0",
+  "minAppVersion": "1.4.0",
+  "description": "AI writing assistant powered by DeepSeek",
+  "author": "arvindrag",
+  "isDesktopOnly": true
+}

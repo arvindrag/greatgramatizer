@@ -1,5 +1,7 @@
 We need to create a plugin obisidan for obisidan called Gramatizer.
 
+Use patterns from github public repos. We need to start from scratch
+
 This plugin should satisfy the following needs:
 
 ## Architecture

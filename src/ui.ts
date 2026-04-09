@@ -1,0 +1,242 @@
+import { App, ItemView, MarkdownRenderer, Modal, Notice, WorkspaceLeaf } from "obsidian";
+import type GramatizerPlugin from "../main";
+import { Action } from "./parser";
+
+export const GRAMATIZER_VIEW_TYPE = "gramatizer-view";
+
+// ─── Question Modal ───────────────────────────────────────────────────────────
+
+export class QuestionModal extends Modal {
+  private question: string;
+  private onAnswer: (answer: string) => void;
+
+  constructor(app: App, question: string, onAnswer: (answer: string) => void) {
+    super(app);
+    this.question = question;
+    this.onAnswer = onAnswer;
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.createEl("h3", { text: "Gramatizer" });
+    contentEl.createEl("p", { text: this.question });
+
+    const input = contentEl.createEl("input", {
+      type: "text",
+      cls: "gramatizer-modal-input",
+      attr: { style: "width:100%;margin-bottom:10px;" },
+    });
+
+    const submit = () => {
+      this.onAnswer(input.value);
+      this.close();
+    };
+
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") submit();
+    });
+
+    const btn = contentEl.createEl("button", { text: "Submit" });
+    btn.addEventListener("click", submit);
+    setTimeout(() => input.focus(), 50);
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+// ─── Panel View ───────────────────────────────────────────────────────────────
+
+export class GramatizerView extends ItemView {
+  private plugin: GramatizerPlugin;
+  private historyEl!: HTMLElement;
+  private inputEl!: HTMLTextAreaElement;
+
+  constructor(leaf: WorkspaceLeaf, plugin: GramatizerPlugin) {
+    super(leaf);
+    this.plugin = plugin;
+  }
+
+  getViewType(): string {
+    return GRAMATIZER_VIEW_TYPE;
+  }
+
+  getDisplayText(): string {
+    return "Gramatizer";
+  }
+
+  getIcon(): string {
+    return "pencil";
+  }
+
+  async onOpen(): Promise<void> {
+    const container = this.containerEl.children[1] as HTMLElement;
+    container.empty();
+    container.addClass("gramatizer-container");
+
+    this.historyEl = container.createDiv({ cls: "gramatizer-history" });
+
+    const inputArea = container.createDiv({ cls: "gramatizer-input-area" });
+    this.inputEl = inputArea.createEl("textarea", {
+      cls: "gramatizer-input",
+      attr: {
+        placeholder: "Ask Gramatizer… (Enter to send, Shift+Enter for newline)",
+        rows: "3",
+      },
+    });
+
+    this.inputEl.addEventListener("keydown", async (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        await this.handleSubmit();
+      }
+    });
+
+    // Auto-resize textarea as user types
+    this.inputEl.addEventListener("input", () => {
+      this.inputEl.style.height = "auto";
+      this.inputEl.style.height = Math.min(this.inputEl.scrollHeight, 200) + "px";
+    });
+  }
+
+  async onClose(): Promise<void> {
+    // Nothing to clean up
+  }
+
+  // ─── Submit handler ─────────────────────────────────────────────────────────
+
+  private async handleSubmit(): Promise<void> {
+    const message = this.inputEl.value.trim();
+    if (!message) return;
+
+    this.inputEl.value = "";
+    this.inputEl.style.height = "auto";
+    this.inputEl.disabled = true;
+
+    try {
+      await this.appendMessage("user", message);
+
+      // Create a container for the assistant's response
+      const responseEl = this.historyEl.createDiv({
+        cls: "gramatizer-message gramatizer-message-assistant gramatizer-message-streaming",
+      });
+      const contentEl = responseEl.createDiv({ cls: "gramatizer-message-content" });
+      let streamBuffer = "";
+
+      await this.plugin.engine.ask(message, {
+        onChunk: (chunk) => {
+          streamBuffer += chunk;
+          // Show raw text while streaming
+          contentEl.textContent = streamBuffer;
+          this.scrollToBottom();
+        },
+
+        onComplete: async (fullText, isJson) => {
+          responseEl.removeClass("gramatizer-message-streaming");
+          contentEl.empty();
+
+          if (isJson) {
+            // Actions were executed by the engine; show a neutral indicator
+            contentEl.textContent = "";
+          } else {
+            // Render prose as Markdown
+            await MarkdownRenderer.render(
+              this.app,
+              fullText,
+              contentEl,
+              "",
+              this
+            );
+          }
+          this.scrollToBottom();
+        },
+
+        onAction: async (action: Action) => {
+          if (action.type === "stream_text") {
+            await this.appendMessage("assistant", action.payload.text);
+          } else if (action.type === "ask_question") {
+            await new Promise<void>((resolve) => {
+              new QuestionModal(this.app, action.payload.question, (_answer) => {
+                resolve();
+              }).open();
+            });
+          }
+        },
+
+        onError: (err) => {
+          responseEl.removeClass("gramatizer-message-streaming");
+          contentEl.empty();
+          contentEl.addClass("gramatizer-error");
+          contentEl.textContent = err.message;
+          new Notice(`Gramatizer: ${err.message}`);
+          this.scrollToBottom();
+        },
+      });
+    } finally {
+      this.inputEl.disabled = false;
+      this.inputEl.focus();
+    }
+  }
+
+  // ─── Helpers ────────────────────────────────────────────────────────────────
+
+  private async appendMessage(role: "user" | "assistant", text: string): Promise<void> {
+    const msgEl = this.historyEl.createDiv({
+      cls: `gramatizer-message gramatizer-message-${role}`,
+    });
+    const contentEl = msgEl.createDiv({ cls: "gramatizer-message-content" });
+    await MarkdownRenderer.render(this.app, text, contentEl, "", this);
+    this.scrollToBottom();
+  }
+
+  private scrollToBottom(): void {
+    this.historyEl.scrollTop = this.historyEl.scrollHeight;
+  }
+}
+
+// ─── UI manager ──────────────────────────────────────────────────────────────
+
+export class GramatizerUI {
+  private app: App;
+  private plugin: GramatizerPlugin;
+  private ribbonIconEl: HTMLElement | null = null;
+
+  constructor(app: App, plugin: GramatizerPlugin) {
+    this.app = app;
+    this.plugin = plugin;
+  }
+
+  initialize(): void {
+    this.plugin.registerView(
+      GRAMATIZER_VIEW_TYPE,
+      (leaf) => new GramatizerView(leaf, this.plugin)
+    );
+
+    this.ribbonIconEl = this.plugin.addRibbonIcon("pencil", "Gramatizer", async () => {
+      await this.openPanel();
+    });
+  }
+
+  async openPanel(): Promise<void> {
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(GRAMATIZER_VIEW_TYPE);
+
+    if (existing.length > 0) {
+      workspace.revealLeaf(existing[0]);
+      return;
+    }
+
+    const leaf = workspace.getRightLeaf(false);
+    if (!leaf) return;
+
+    await leaf.setViewState({ type: GRAMATIZER_VIEW_TYPE, active: true });
+    workspace.revealLeaf(leaf);
+  }
+
+  destroy(): void {
+    this.ribbonIconEl?.remove();
+    this.ribbonIconEl = null;
+    this.app.workspace.detachLeavesOfType(GRAMATIZER_VIEW_TYPE);
+  }
+}

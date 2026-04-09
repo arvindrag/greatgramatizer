@@ -1,0 +1,5 @@
+{
+  "deepseekApiKey": "sk-5eb7a9a2ec174d2fb8c02a1e36af7d60",
+  "deepseekBaseUrl": "https://api.deepseek.com/v1",
+  "model": "deepseek-chat"
+}
