@@ -112,7 +112,10 @@ impl App {
         // Spin the animation if still waiting for first token
         if let Some((idx, started)) = self.animation {
             let elapsed = started.elapsed();
-            const FRAMES: &[&str] = &["✎   ", ".✎  ", "..✎ ", "...✎", "..✎ ", ".✎  ", "✎   "];
+            const FRAMES: &[&str] = &[
+                "✎   ", "✏   ", "✐   ", "✏   ", "✎   ", ".✎  ", "..✎ ", "...✎", "..✎ ", ".✎  ",
+                "✎   ",
+            ];
             let frame = FRAMES[(elapsed.as_millis() / 100) as usize % FRAMES.len()];
             self.messages[idx] = Msg::System(format!("{} Thinking...", frame));
         }

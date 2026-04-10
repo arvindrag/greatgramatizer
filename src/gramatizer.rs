@@ -47,8 +47,7 @@ impl Gramatizer {
                 ]
             }
         );
-        let t = self.ai.fetch(msg, prompt, Some(tools));
-        tx.send(t).unwrap();
+        let t = self.ai.stream(msg, prompt, Some(tools), tx);
     }
 
     fn tool(&self) -> String {
