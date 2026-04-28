@@ -1,6 +1,10 @@
 import { App, normalizePath } from "obsidian";
 import type GramatizerPlugin from "../main";
-import { Action, ActionParser, executeAction } from "./parser";
+import {
+  createBuiltinToolRegistry,
+  DeepSeekToolCall,
+  ToolRegistry,
+} from "./tools";
 
 // ─── Vault state ─────────────────────────────────────────────────────────────
 
@@ -15,18 +19,22 @@ interface VaultState {
 // ─── Ask callbacks ────────────────────────────────────────────────────────────
 
 export interface AskCallbacks {
-  /** Called for each streamed text chunk from the model */
+  /** Called for each text chunk from the model */
   onChunk: (chunk: string) => void;
-  /**
-   * Called once streaming is complete.
-   * isJson=true means the response was parsed as JSON actions (already executed).
-   * isJson=false means fullText is a prose response (caller renders it).
-   */
-  onComplete: (fullText: string, isJson: boolean) => void;
-  /** Called for each action that produces UI side-effects (stream_text, ask_question) */
-  onAction: (action: Action) => Promise<void>;
+  /** Called once the assistant reaches a final text response */
+  onComplete: (fullText: string) => void;
+  /** Called whenever a tool call is requested/completed */
+  onToolEvent?: (event: ToolExecutionEvent) => void;
   /** Called on any error */
   onError: (err: Error) => void;
+}
+
+export interface ToolExecutionEvent {
+  stage: "requested" | "completed";
+  toolCallId: string;
+  toolName: string;
+  argumentsText: string;
+  resultText?: string;
 }
 
 // ─── Engine ───────────────────────────────────────────────────────────────────
@@ -34,7 +42,7 @@ export interface AskCallbacks {
 export class GramatizerEngine {
   private app: App;
   private plugin: GramatizerPlugin;
-  private parser: ActionParser;
+  private tools: ToolRegistry;
   private abortController: AbortController | null = null;
 
   private state: VaultState = {
@@ -48,7 +56,7 @@ export class GramatizerEngine {
   constructor(app: App, plugin: GramatizerPlugin) {
     this.app = app;
     this.plugin = plugin;
-    this.parser = new ActionParser();
+    this.tools = createBuiltinToolRegistry(app);
   }
 
   /** Initialize: compute initial state and ensure prompts folder exists */
@@ -108,9 +116,8 @@ export class GramatizerEngine {
   }
 
   /**
-   * Send a message to DeepSeek and stream the response back.
-   * If the complete response is valid JSON it is parsed as actions and executed.
-   * Otherwise the streamed text is handed back to the caller as prose.
+   * Send a message to DeepSeek using OpenAI-compatible tools/tool_calls.
+   * The loop executes all returned tool calls and continues until final prose.
    */
   async ask(message: string, callbacks: AskCallbacks): Promise<void> {
     const { deepseekApiKey, deepseekBaseUrl, model } = this.plugin.settings;
@@ -128,92 +135,68 @@ export class GramatizerEngine {
     this.abortController?.abort();
     this.abortController = new AbortController();
 
-    let buffer = "";
-
     try {
-      const response = await fetch(`${deepseekBaseUrl}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${deepseekApiKey}`,
-        },
-        body: JSON.stringify({
+      const messages: Array<Record<string, unknown>> = [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: message },
+      ];
+
+      const maxTurns = 8;
+      for (let turn = 0; turn < maxTurns; turn++) {
+        const completion = await this.createChatCompletion(
+          deepseekBaseUrl,
+          deepseekApiKey,
           model,
-          messages: [
-            { role: "system", content: systemPrompt },
-            { role: "user", content: message },
-          ],
-          stream: true,
-        }),
-        signal: this.abortController.signal,
-      });
+          messages
+        );
 
-      if (!response.ok) {
-        const body = await response.text().catch(() => "");
-        throw new Error(`DeepSeek API error ${response.status}: ${body}`);
-      }
-
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("Response body is not readable");
-
-      const decoder = new TextDecoder();
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const rawChunk = decoder.decode(value, { stream: true });
-        const lines = rawChunk.split("\n");
-
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          const data = line.slice(6).trim();
-          if (data === "[DONE]") continue;
-
-          try {
-            const parsed = JSON.parse(data);
-            const content: string | undefined =
-              parsed?.choices?.[0]?.delta?.content;
-            if (content) {
-              buffer += content;
-              callbacks.onChunk(content);
-            }
-          } catch {
-            // skip malformed SSE chunk
-          }
+        const assistantMessage = completion?.choices?.[0]?.message;
+        if (!assistantMessage) {
+          throw new Error("DeepSeek response missing assistant message");
         }
-      }
 
-      // Decide: JSON actions or prose?
-      const trimmed = buffer.trim();
-      const looksLikeJson = trimmed.startsWith("{") || trimmed.startsWith("[");
+        const toolCalls = this.extractToolCalls(assistantMessage.tool_calls);
+        messages.push(this.toAssistantHistoryMessage(assistantMessage, toolCalls));
 
-      if (looksLikeJson) {
-        const actions = this.parser.parse(trimmed);
-        if (actions.length > 0) {
-          callbacks.onComplete(buffer, true);
-          for (const action of actions) {
-            // UI-side actions go through onAction callback; file ops are handled here
-            if (action.type === "stream_text" || action.type === "ask_question") {
-              await callbacks.onAction(action);
-            } else {
-              await executeAction(
-                action,
-                this.app,
-                (text) => callbacks.onAction({ type: "stream_text", payload: { text } }),
-                (question, cb) =>
-                  callbacks.onAction({ type: "ask_question", payload: { question } }).then(() =>
-                    cb("")
-                  )
-              );
-            }
+        if (toolCalls.length > 0) {
+          for (const toolCall of toolCalls) {
+            const toolCallId = toolCall.id ?? toolCall.function?.name ?? "unknown_tool";
+            const toolName = toolCall.function?.name ?? "unknown_tool";
+            const argumentsText = toolCall.function?.arguments ?? "{}";
+
+            callbacks.onToolEvent?.({
+              stage: "requested",
+              toolCallId,
+              toolName,
+              argumentsText,
+            });
+
+            const toolResult = await this.tools.executeToolCall(toolCall);
+
+            callbacks.onToolEvent?.({
+              stage: "completed",
+              toolCallId,
+              toolName,
+              argumentsText,
+              resultText: toolResult,
+            });
+
+            messages.push({
+              role: "tool",
+              tool_call_id: toolCallId,
+              content: toolResult,
+            });
           }
-          return;
+          continue;
         }
+
+        const finalText = this.messageContentToText(assistantMessage.content);
+        if (finalText) callbacks.onChunk(finalText);
+        callbacks.onComplete(finalText);
+        return;
       }
 
-      // Not JSON (or empty actions) — treat as prose
-      callbacks.onComplete(buffer, false);
+      throw new Error("Tool loop exceeded maximum turns without a final answer");
     } catch (err) {
       if ((err as Error).name === "AbortError") return;
       callbacks.onError(err instanceof Error ? err : new Error(String(err)));
@@ -238,5 +221,75 @@ export class GramatizerEngine {
       // Folder doesn't exist — nothing we can do from the plugin without Node fs
       // The prompts folder is bundled with the plugin at build time
     }
+  }
+
+  private async createChatCompletion(
+    deepseekBaseUrl: string,
+    deepseekApiKey: string,
+    model: string,
+    messages: Array<Record<string, unknown>>
+  ): Promise<any> {
+    const response = await fetch(`${deepseekBaseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${deepseekApiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        tools: this.tools.toApiJson(),
+        tool_choice: "auto",
+        stream: false,
+      }),
+      signal: this.abortController?.signal,
+    });
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      throw new Error(`DeepSeek API error ${response.status}: ${body}`);
+    }
+
+    return response.json();
+  }
+
+  private extractToolCalls(rawToolCalls: unknown): DeepSeekToolCall[] {
+    if (!Array.isArray(rawToolCalls)) return [];
+    return rawToolCalls.filter((item) => !!item && typeof item === "object") as DeepSeekToolCall[];
+  }
+
+  private toAssistantHistoryMessage(
+    message: Record<string, unknown>,
+    toolCalls: DeepSeekToolCall[]
+  ): Record<string, unknown> {
+    const historyMessage: Record<string, unknown> = {
+      role: "assistant",
+      content: message.content ?? "",
+    };
+
+    if (toolCalls.length > 0) {
+      historyMessage.tool_calls = toolCalls;
+    }
+
+    return historyMessage;
+  }
+
+  private messageContentToText(content: unknown): string {
+    if (typeof content === "string") return content;
+
+    if (Array.isArray(content)) {
+      return content
+        .map((part) => {
+          if (typeof part === "string") return part;
+          if (part && typeof part === "object") {
+            const text = (part as Record<string, unknown>).text;
+            if (typeof text === "string") return text;
+          }
+          return "";
+        })
+        .join("");
+    }
+
+    return "";
   }
 }

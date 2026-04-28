@@ -1,6 +1,6 @@
 import { App, ItemView, MarkdownRenderer, Modal, Notice, WorkspaceLeaf } from "obsidian";
 import type GramatizerPlugin from "../main";
-import { Action } from "./parser";
+import type { ToolExecutionEvent } from "./engine";
 
 export const GRAMATIZER_VIEW_TYPE = "gramatizer-view";
 
@@ -122,6 +122,9 @@ export class GramatizerView extends ItemView {
         cls: "gramatizer-message gramatizer-message-assistant gramatizer-message-streaming",
       });
       const contentEl = responseEl.createDiv({ cls: "gramatizer-message-content" });
+      const toolLogEl = this.createToolLogContainer(responseEl);
+      const toolLogItems = new Map<string, HTMLElement>();
+      let toolCallCount = 0;
       let streamBuffer = "";
 
       await this.plugin.engine.ask(message, {
@@ -132,36 +135,29 @@ export class GramatizerView extends ItemView {
           this.scrollToBottom();
         },
 
-        onComplete: async (fullText, isJson) => {
+        onComplete: async (fullText) => {
           responseEl.removeClass("gramatizer-message-streaming");
           contentEl.empty();
 
-          if (isJson) {
-            // Actions were executed by the engine; show a neutral indicator
-            contentEl.textContent = "";
-          } else {
-            // Render prose as Markdown
-            await MarkdownRenderer.render(
-              this.app,
-              fullText,
-              contentEl,
-              "",
-              this
-            );
+          await MarkdownRenderer.render(
+            this.app,
+            fullText,
+            contentEl,
+            "",
+            this
+          );
+
+          if (toolCallCount === 0) {
+            toolLogEl.addClass("gramatizer-tools-log-hidden");
           }
+
           this.scrollToBottom();
         },
 
-        onAction: async (action: Action) => {
-          if (action.type === "stream_text") {
-            await this.appendMessage("assistant", action.payload.text);
-          } else if (action.type === "ask_question") {
-            await new Promise<void>((resolve) => {
-              new QuestionModal(this.app, action.payload.question, (_answer) => {
-                resolve();
-              }).open();
-            });
-          }
+        onToolEvent: (event: ToolExecutionEvent) => {
+          toolCallCount += event.stage === "requested" ? 1 : 0;
+          this.renderToolEvent(toolLogEl, toolLogItems, event);
+          this.scrollToBottom();
         },
 
         onError: (err) => {
@@ -192,6 +188,67 @@ export class GramatizerView extends ItemView {
 
   private scrollToBottom(): void {
     this.historyEl.scrollTop = this.historyEl.scrollHeight;
+  }
+
+  private createToolLogContainer(parent: HTMLElement): HTMLElement {
+    const detailsEl = parent.createEl("details", {
+      cls: "gramatizer-tools-log gramatizer-tools-log-hidden",
+    });
+
+    detailsEl.createEl("summary", {
+      text: "Tool logs",
+      cls: "gramatizer-tools-log-summary",
+    });
+
+    detailsEl.createDiv({ cls: "gramatizer-tools-log-list" });
+    return detailsEl;
+  }
+
+  private renderToolEvent(
+    detailsEl: HTMLElement,
+    itemMap: Map<string, HTMLElement>,
+    event: ToolExecutionEvent
+  ): void {
+    detailsEl.removeClass("gramatizer-tools-log-hidden");
+
+    const summaryEl = detailsEl.querySelector(".gramatizer-tools-log-summary") as HTMLElement | null;
+    if (summaryEl) {
+      summaryEl.textContent = `Tool logs (${itemMap.size + (event.stage === "requested" && !itemMap.has(event.toolCallId) ? 1 : 0)})`;
+    }
+
+    const listEl = detailsEl.querySelector(".gramatizer-tools-log-list") as HTMLElement | null;
+    if (!listEl) return;
+
+    if (event.stage === "requested") {
+      const itemEl = listEl.createDiv({ cls: "gramatizer-tools-log-item" });
+      itemEl.createEl("div", {
+        cls: "gramatizer-tools-log-item-title",
+        text: `${event.toolName} (${event.toolCallId})`,
+      });
+      itemEl.createEl("pre", {
+        cls: "gramatizer-tools-log-item-args",
+        text: event.argumentsText,
+      });
+      itemEl.createEl("div", {
+        cls: "gramatizer-tools-log-item-status",
+        text: "Running...",
+      });
+
+      itemMap.set(event.toolCallId, itemEl);
+      return;
+    }
+
+    const existing = itemMap.get(event.toolCallId);
+    if (!existing) return;
+
+    const statusEl = existing.querySelector(".gramatizer-tools-log-item-status") as HTMLElement | null;
+    if (statusEl) statusEl.textContent = "Completed";
+
+    existing.addClass("gramatizer-tools-log-item-complete");
+    existing.createEl("pre", {
+      cls: "gramatizer-tools-log-item-result",
+      text: event.resultText ?? "",
+    });
   }
 }
 
