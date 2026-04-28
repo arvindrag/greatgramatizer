@@ -44,6 +44,8 @@ export class GramatizerEngine {
   private plugin: GramatizerPlugin;
   private tools: ToolRegistry;
   private abortController: AbortController | null = null;
+  private conversationHistory: Array<Record<string, unknown>> = [];
+  private readonly maxHistoryMessages = 60;
 
   private state: VaultState = {
     promptKey: "default",
@@ -138,6 +140,7 @@ export class GramatizerEngine {
     try {
       const messages: Array<Record<string, unknown>> = [
         { role: "system", content: systemPrompt },
+        ...this.conversationHistory,
         { role: "user", content: message },
       ];
 
@@ -192,6 +195,8 @@ export class GramatizerEngine {
 
         const finalText = this.messageContentToText(assistantMessage.content);
         if (finalText) callbacks.onChunk(finalText);
+
+        this.conversationHistory = this.trimHistory(messages.slice(1));
         callbacks.onComplete(finalText);
         return;
       }
@@ -291,5 +296,10 @@ export class GramatizerEngine {
     }
 
     return "";
+  }
+
+  private trimHistory(messages: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+    if (messages.length <= this.maxHistoryMessages) return messages;
+    return messages.slice(messages.length - this.maxHistoryMessages);
   }
 }
