@@ -22,13 +22,56 @@ export interface ApiToolDefinition {
 
 type ToolRunner = (args: JsonObject) => Promise<string>;
 
+type PrimitiveParamType = "string" | "number" | "boolean";
+
+interface ParamOptions {
+  required?: boolean;
+}
+
+export class Param {
+  readonly name: string;
+  readonly description: string;
+  readonly type: PrimitiveParamType;
+  readonly required: boolean;
+
+  constructor(name: string, description: string, type: PrimitiveParamType, options: ParamOptions = {}) {
+    this.name = name;
+    this.description = description;
+    this.type = type;
+    this.required = options.required === true;
+  }
+
+  toApiJson(): JsonObject {
+    return {
+      name: this.name,
+      required: this.required,
+      schema: {
+        type: this.type,
+        description: this.description,
+      },
+    };
+  }
+}
+
+export function stringParam(name: string, description: string, options: ParamOptions = {}): Param {
+  return new Param(name, description, "string", options);
+}
+
+export function numberParam(name: string, description: string, options: ParamOptions = {}): Param {
+  return new Param(name, description, "number", options);
+}
+
+export function booleanParam(name: string, description: string, options: ParamOptions = {}): Param {
+  return new Param(name, description, "boolean", options);
+}
+
 export class Tool {
   readonly name: string;
   readonly description: string;
-  readonly parameters: JsonObject;
+  readonly parameters: Param[];
   private readonly runner: ToolRunner;
 
-  constructor(name: string, description: string, parameters: JsonObject, runner: ToolRunner) {
+  constructor(name: string, description: string, parameters: Param[], runner: ToolRunner) {
     this.name = name;
     this.description = description;
     this.parameters = parameters;
@@ -41,9 +84,38 @@ export class Tool {
       function: {
         name: this.name,
         description: this.description,
-        parameters: this.parameters,
+        parameters: this.buildParametersSchema(),
       },
     };
+  }
+
+  private buildParametersSchema(): JsonObject {
+    const properties: JsonObject = {};
+    const required: string[] = [];
+
+    for (const param of this.parameters) {
+      const paramJson = param.toApiJson() as {
+        name: string;
+        required: boolean;
+        schema: JsonObject;
+      };
+      properties[paramJson.name] = paramJson.schema;
+      if (paramJson.required) {
+        required.push(paramJson.name);
+      }
+    }
+
+    const base: JsonObject = {
+      type: "object",
+      properties,
+      additionalProperties: false,
+    };
+
+    if (required.length > 0) {
+      base.required = required;
+    }
+
+    return base;
   }
 
   async run(rawArguments: string | JsonObject | undefined): Promise<string> {
@@ -106,16 +178,7 @@ export function createBuiltinToolRegistry(app: App): ToolRegistry {
   const listFiles = new Tool(
     "list_files",
     "List all files in the vault, optionally scoped to a path prefix.",
-    {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description: "Optional folder path prefix to filter file paths.",
-        },
-      },
-      additionalProperties: false,
-    },
+    [stringParam("path", "Optional folder path prefix to filter file paths.")],
     async (args) => {
       const maybePath = typeof args.path === "string" ? args.path : "";
       const normalized = normalizePath(maybePath || "");
@@ -136,17 +199,7 @@ export function createBuiltinToolRegistry(app: App): ToolRegistry {
   const readFile = new Tool(
     "read_file",
     "Read the full text content of a file in the vault.",
-    {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description: "Path to the file in the vault.",
-        },
-      },
-      required: ["path"],
-      additionalProperties: false,
-    },
+    [stringParam("path", "Path to the file in the vault.", { required: true })],
     async (args) => {
       const path = getRequiredStringArg(args, "path");
       const normalized = normalizePath(path);
@@ -163,21 +216,10 @@ export function createBuiltinToolRegistry(app: App): ToolRegistry {
   const writeFile = new Tool(
     "write_file",
     "Write text to a file, creating it and parent folders if needed.",
-    {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description: "Path to the file in the vault.",
-        },
-        content: {
-          type: "string",
-          description: "Text content to write.",
-        },
-      },
-      required: ["path", "content"],
-      additionalProperties: false,
-    },
+    [
+      stringParam("path", "Path to the file in the vault.", { required: true }),
+      stringParam("content", "Text content to write.", { required: true }),
+    ],
     async (args) => {
       const path = normalizePath(getRequiredStringArg(args, "path"));
       const content = getRequiredStringArg(args, "content");
@@ -198,21 +240,10 @@ export function createBuiltinToolRegistry(app: App): ToolRegistry {
   const appendToFile = new Tool(
     "append_to_file",
     "Append text to an existing file, or create the file if it does not exist.",
-    {
-      type: "object",
-      properties: {
-        path: {
-          type: "string",
-          description: "Path to the file in the vault.",
-        },
-        content: {
-          type: "string",
-          description: "Text content to append.",
-        },
-      },
-      required: ["path", "content"],
-      additionalProperties: false,
-    },
+    [
+      stringParam("path", "Path to the file in the vault.", { required: true }),
+      stringParam("content", "Text content to append.", { required: true }),
+    ],
     async (args) => {
       const path = normalizePath(getRequiredStringArg(args, "path"));
       const content = getRequiredStringArg(args, "content");

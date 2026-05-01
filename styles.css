@@ -55,6 +55,12 @@
   margin-bottom: 0;
 }
 
+.gramatizer-message-content > p:first-child,
+.gramatizer-message-content > ul:first-child,
+.gramatizer-message-content > ol:first-child {
+  margin-top: 0;
+}
+
 .gramatizer-error {
   color: var(--text-error);
   font-size: 0.9em;

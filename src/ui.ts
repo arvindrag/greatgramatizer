@@ -271,6 +271,7 @@ export class GramatizerUI {
     );
 
     this.ribbonIconEl = this.plugin.addRibbonIcon("pencil", "Gramatizer", async () => {
+      new Notice("Opening Gramatizer...");
       await this.openPanel();
     });
   }
