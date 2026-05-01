@@ -37,10 +37,10 @@ export class GramatizerView extends ItemView {
 
     this.historyEl = container.createDiv({ cls: "gramatizer-history" });
 
-    this.spinnerEl = container.createDiv({
-      cls: "gramatizer-spinner-row gramatizer-spinner-hidden",
-    });
-    // U+270E (LOWER RIGHT PENCIL) is monochrome by default so CSS color applies
+    // Spinner is parented under historyEl when shown so it sits below the
+    // last message and scrolls with the conversation. U+270E (LOWER RIGHT
+    // PENCIL) is monochrome by default so CSS color applies.
+    this.spinnerEl = createDiv({ cls: "gramatizer-spinner-row" });
     this.spinnerEl.createSpan({ cls: "gramatizer-spinner", text: "✎" });
 
     const inputArea = container.createDiv({ cls: "gramatizer-input-area" });
@@ -201,12 +201,18 @@ export class GramatizerView extends ItemView {
   // ─── Helpers ────────────────────────────────────────────────────────────────
 
   private showSpinner(): void {
-    this.spinnerEl.removeClass("gramatizer-spinner-hidden");
+    // appendChild moves the existing node to the end if already attached,
+    // so subsequent calls keep it pinned below the latest message.
+    this.historyEl.appendChild(this.spinnerEl);
     this.scrollToBottom();
   }
 
   private hideSpinner(): void {
-    this.spinnerEl.addClass("gramatizer-spinner-hidden");
+    this.spinnerEl.remove();
+  }
+
+  private isSpinnerVisible(): boolean {
+    return this.spinnerEl.parentElement === this.historyEl;
   }
 
   private clearConversation(): void {
@@ -306,6 +312,11 @@ export class GramatizerView extends ItemView {
   }
 
   private scrollToBottom(): void {
+    // If the spinner is in the conversation, keep it pinned below any
+    // content that was just appended.
+    if (this.isSpinnerVisible()) {
+      this.historyEl.appendChild(this.spinnerEl);
+    }
     this.historyEl.scrollTop = this.historyEl.scrollHeight;
   }
 
