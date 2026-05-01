@@ -1,50 +1,8 @@
-import { App, ItemView, MarkdownRenderer, Modal, Notice, WorkspaceLeaf } from "obsidian";
+import { App, ItemView, MarkdownRenderer, Notice, WorkspaceLeaf } from "obsidian";
 import type GramatizerPlugin from "../main";
 import type { ToolExecutionEvent } from "./engine";
 
 export const GRAMATIZER_VIEW_TYPE = "gramatizer-view";
-
-// ─── Question Modal ───────────────────────────────────────────────────────────
-
-export class QuestionModal extends Modal {
-  private question: string;
-  private onAnswer: (answer: string) => void;
-
-  constructor(app: App, question: string, onAnswer: (answer: string) => void) {
-    super(app);
-    this.question = question;
-    this.onAnswer = onAnswer;
-  }
-
-  onOpen(): void {
-    const { contentEl } = this;
-    contentEl.createEl("h3", { text: "Gramatizer" });
-    contentEl.createEl("p", { text: this.question });
-
-    const input = contentEl.createEl("input", {
-      type: "text",
-      cls: "gramatizer-modal-input",
-      attr: { style: "width:100%;margin-bottom:10px;" },
-    });
-
-    const submit = () => {
-      this.onAnswer(input.value);
-      this.close();
-    };
-
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") submit();
-    });
-
-    const btn = contentEl.createEl("button", { text: "Submit" });
-    btn.addEventListener("click", submit);
-    setTimeout(() => input.focus(), 50);
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
-  }
-}
 
 // ─── Panel View ───────────────────────────────────────────────────────────────
 
@@ -52,6 +10,8 @@ export class GramatizerView extends ItemView {
   private plugin: GramatizerPlugin;
   private historyEl!: HTMLElement;
   private inputEl!: HTMLTextAreaElement;
+  private spinnerEl!: HTMLElement;
+  private pendingChoiceResolvers: Array<(answer: string | null) => void> = [];
 
   constructor(leaf: WorkspaceLeaf, plugin: GramatizerPlugin) {
     super(leaf);
@@ -77,7 +37,22 @@ export class GramatizerView extends ItemView {
 
     this.historyEl = container.createDiv({ cls: "gramatizer-history" });
 
+    this.spinnerEl = container.createDiv({
+      cls: "gramatizer-spinner-row gramatizer-spinner-hidden",
+    });
+    // U+270E (LOWER RIGHT PENCIL) is monochrome by default so CSS color applies
+    this.spinnerEl.createSpan({ cls: "gramatizer-spinner", text: "✎" });
+
     const inputArea = container.createDiv({ cls: "gramatizer-input-area" });
+
+    const toolbar = inputArea.createDiv({ cls: "gramatizer-toolbar" });
+    const clearBtn = toolbar.createEl("button", {
+      cls: "gramatizer-clear-btn",
+      text: "Clear",
+      attr: { "aria-label": "Clear conversation" },
+    });
+    clearBtn.addEventListener("click", () => this.clearConversation());
+
     this.inputEl = inputArea.createEl("textarea", {
       cls: "gramatizer-input",
       attr: {
@@ -113,69 +88,213 @@ export class GramatizerView extends ItemView {
     this.inputEl.value = "";
     this.inputEl.style.height = "auto";
     this.inputEl.disabled = true;
+    this.showSpinner();
 
     try {
       await this.appendMessage("user", message);
 
-      // Create a container for the assistant's response
-      const responseEl = this.historyEl.createDiv({
-        cls: "gramatizer-message gramatizer-message-assistant gramatizer-message-streaming",
-      });
-      const contentEl = responseEl.createDiv({ cls: "gramatizer-message-content" });
-      const toolLogEl = this.createToolLogContainer(responseEl);
-      const toolLogItems = new Map<string, HTMLElement>();
-      let toolCallCount = 0;
-      let streamBuffer = "";
+      interface ResponseSlot {
+        responseEl: HTMLElement;
+        contentEl: HTMLElement;
+        toolLogEl: HTMLElement;
+        toolLogItems: Map<string, HTMLElement>;
+        toolCallCount: number;
+        streamBuffer: string;
+      }
+
+      let slot: ResponseSlot | null = null;
+
+      const ensureSlot = (): ResponseSlot => {
+        if (slot) return slot;
+        const responseEl = this.historyEl.createDiv({
+          cls: "gramatizer-message gramatizer-message-assistant gramatizer-message-streaming",
+        });
+        const contentEl = responseEl.createDiv({ cls: "gramatizer-message-content" });
+        const toolLogEl = this.createToolLogContainer(responseEl);
+        slot = {
+          responseEl,
+          contentEl,
+          toolLogEl,
+          toolLogItems: new Map(),
+          toolCallCount: 0,
+          streamBuffer: "",
+        };
+        return slot;
+      };
+
+      // Close out the current slot so the next streamed chunk / tool event
+      // creates a fresh response bubble after whatever was just appended
+      // (e.g. a choice card) — keeps new content below interactive widgets.
+      const rotateSlot = () => {
+        if (!slot) return;
+        slot.responseEl.removeClass("gramatizer-message-streaming");
+        if (slot.toolCallCount === 0) {
+          slot.toolLogEl.addClass("gramatizer-tools-log-hidden");
+        }
+        slot = null;
+      };
 
       await this.plugin.engine.ask(message, {
+        askChoice: async (question, choices) => {
+          rotateSlot();
+          this.hideSpinner();
+          try {
+            return await this.askChoice(question, choices);
+          } finally {
+            this.showSpinner();
+          }
+        },
         onChunk: (chunk) => {
-          streamBuffer += chunk;
+          const s = ensureSlot();
+          s.streamBuffer += chunk;
           // Show raw text while streaming
-          contentEl.textContent = streamBuffer;
+          s.contentEl.textContent = s.streamBuffer;
           this.scrollToBottom();
         },
 
         onComplete: async (fullText) => {
-          responseEl.removeClass("gramatizer-message-streaming");
-          contentEl.empty();
+          const s = ensureSlot();
+          s.responseEl.removeClass("gramatizer-message-streaming");
+          s.contentEl.empty();
 
           await MarkdownRenderer.render(
             this.app,
             fullText,
-            contentEl,
+            s.contentEl,
             "",
             this
           );
 
-          if (toolCallCount === 0) {
-            toolLogEl.addClass("gramatizer-tools-log-hidden");
+          if (s.toolCallCount === 0) {
+            s.toolLogEl.addClass("gramatizer-tools-log-hidden");
           }
 
+          slot = null;
           this.scrollToBottom();
         },
 
         onToolEvent: (event: ToolExecutionEvent) => {
-          toolCallCount += event.stage === "requested" ? 1 : 0;
-          this.renderToolEvent(toolLogEl, toolLogItems, event);
+          const s = ensureSlot();
+          s.toolCallCount += event.stage === "requested" ? 1 : 0;
+          this.renderToolEvent(s.toolLogEl, s.toolLogItems, event);
           this.scrollToBottom();
         },
 
         onError: (err) => {
-          responseEl.removeClass("gramatizer-message-streaming");
-          contentEl.empty();
-          contentEl.addClass("gramatizer-error");
-          contentEl.textContent = err.message;
+          const s = ensureSlot();
+          s.responseEl.removeClass("gramatizer-message-streaming");
+          s.contentEl.empty();
+          s.contentEl.addClass("gramatizer-error");
+          s.contentEl.textContent = err.message;
           new Notice(`Gramatizer: ${err.message}`);
+          slot = null;
           this.scrollToBottom();
         },
       });
     } finally {
+      this.hideSpinner();
       this.inputEl.disabled = false;
       this.inputEl.focus();
     }
   }
 
   // ─── Helpers ────────────────────────────────────────────────────────────────
+
+  private showSpinner(): void {
+    this.spinnerEl.removeClass("gramatizer-spinner-hidden");
+    this.scrollToBottom();
+  }
+
+  private hideSpinner(): void {
+    this.spinnerEl.addClass("gramatizer-spinner-hidden");
+  }
+
+  private clearConversation(): void {
+    this.plugin.engine.clearHistory();
+    for (const resolve of this.pendingChoiceResolvers.splice(0)) {
+      resolve(null);
+    }
+    this.historyEl.empty();
+    this.inputEl.disabled = false;
+    this.inputEl.focus();
+  }
+
+  private askChoice(question: string, choices: string[]): Promise<string | null> {
+    return new Promise((resolve) => {
+      const cardEl = this.historyEl.createDiv({ cls: "gramatizer-choice-card" });
+      cardEl.createDiv({
+        cls: "gramatizer-choice-question",
+        text: question,
+      });
+      const optionsEl = cardEl.createDiv({ cls: "gramatizer-choice-options" });
+
+      const buttons: HTMLButtonElement[] = [];
+      let settled = false;
+
+      const customRow = cardEl.createDiv({ cls: "gramatizer-choice-custom" });
+      const customInput = customRow.createEl("input", {
+        cls: "gramatizer-choice-custom-input",
+        type: "text",
+        attr: { placeholder: "Or type something else…" },
+      });
+      const customSendBtn = customRow.createEl("button", {
+        cls: "gramatizer-choice-custom-send",
+        text: "Send",
+      });
+
+      const settle = (
+        answer: string | null,
+        selectedBtn: HTMLButtonElement | null,
+        viaCustom: boolean
+      ) => {
+        if (settled) return;
+        settled = true;
+        const idx = this.pendingChoiceResolvers.indexOf(resolveOnce);
+        if (idx >= 0) this.pendingChoiceResolvers.splice(idx, 1);
+        for (const b of buttons) {
+          b.disabled = true;
+          if (b !== selectedBtn) b.addClass("gramatizer-choice-btn-dimmed");
+        }
+        selectedBtn?.addClass("gramatizer-choice-btn-selected");
+        customInput.disabled = true;
+        customSendBtn.disabled = true;
+        if (viaCustom) {
+          customRow.addClass("gramatizer-choice-custom-selected");
+        } else {
+          customRow.addClass("gramatizer-choice-custom-dimmed");
+        }
+        resolve(answer);
+      };
+
+      const resolveOnce = (answer: string | null) => settle(answer, null, false);
+      this.pendingChoiceResolvers.push(resolveOnce);
+
+      for (const choice of choices) {
+        const btn = optionsEl.createEl("button", {
+          cls: "gramatizer-choice-btn",
+          text: choice,
+        });
+        btn.addEventListener("click", () => settle(choice, btn, false));
+        buttons.push(btn);
+      }
+
+      const submitCustom = () => {
+        const value = customInput.value.trim();
+        if (!value) return;
+        settle(value, null, true);
+      };
+
+      customInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          submitCustom();
+        }
+      });
+      customSendBtn.addEventListener("click", submitCustom);
+
+      this.scrollToBottom();
+    });
+  }
 
   private async appendMessage(role: "user" | "assistant", text: string): Promise<void> {
     const msgEl = this.historyEl.createDiv({

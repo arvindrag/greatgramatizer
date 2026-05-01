@@ -127,12 +127,191 @@
   line-height: 1.4;
 }
 
+/* ── Thinking spinner ───────────────────────────────────────────────────── */
+
+.gramatizer-spinner-row {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 4px 14px 0;
+  min-height: 20px;
+}
+
+.gramatizer-spinner-hidden {
+  display: none;
+}
+
+.gramatizer-spinner {
+  display: inline-block;
+  font-size: 1.1em;
+  line-height: 1;
+  color: #8b5cf6; /* purple */
+  transform-origin: 50% 50%;
+  animation: gramatizer-pencil-spin 1s linear infinite;
+}
+
+@keyframes gramatizer-pencil-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 /* ── Input area ─────────────────────────────────────────────────────────── */
 
 .gramatizer-input-area {
   flex-shrink: 0;
   padding: 10px 12px 12px;
   border-top: 1px solid var(--background-modifier-border);
+}
+
+.gramatizer-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}
+
+.gramatizer-clear-btn {
+  font-size: 0.8em;
+  padding: 2px 8px;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.gramatizer-clear-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+/* ── Inline multiple-choice card ───────────────────────────────────────── */
+
+.gramatizer-choice-card {
+  align-self: stretch;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  background: var(--background-primary-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gramatizer-choice-question {
+  font-size: 0.92em;
+  color: var(--text-normal);
+  line-height: 1.4;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.gramatizer-choice-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gramatizer-choice-btn {
+  text-align: left;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 0.9em;
+  line-height: 1.4;
+  white-space: normal;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  cursor: pointer;
+  transition: background 0.1s ease, border-color 0.1s ease;
+}
+
+.gramatizer-choice-btn:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+  border-color: var(--interactive-accent);
+}
+
+.gramatizer-choice-btn:disabled {
+  cursor: default;
+}
+
+.gramatizer-choice-btn-dimmed {
+  opacity: 0.45;
+}
+
+.gramatizer-choice-btn-selected {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+  opacity: 1;
+}
+
+.gramatizer-choice-custom {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+  min-width: 0;
+}
+
+.gramatizer-choice-custom-input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 0.9em;
+}
+
+.gramatizer-choice-custom-input:focus {
+  outline: none;
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 2px rgba(var(--interactive-accent-rgb), 0.15);
+}
+
+.gramatizer-choice-custom-input:disabled {
+  cursor: default;
+}
+
+.gramatizer-choice-custom-send {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 0.9em;
+  cursor: pointer;
+}
+
+.gramatizer-choice-custom-send:hover:not(:disabled) {
+  background: var(--background-modifier-hover);
+  border-color: var(--interactive-accent);
+}
+
+.gramatizer-choice-custom-send:disabled {
+  cursor: default;
+}
+
+.gramatizer-choice-custom-dimmed {
+  opacity: 0.45;
+}
+
+.gramatizer-choice-custom-selected .gramatizer-choice-custom-input {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
 }
 
 .gramatizer-input {

@@ -27,6 +27,8 @@ export interface AskCallbacks {
   onToolEvent?: (event: ToolExecutionEvent) => void;
   /** Called on any error */
   onError: (err: Error) => void;
+  /** Render a multiple-choice question in the panel and resolve with the user's pick (or null if cancelled). */
+  askChoice?: (question: string, choices: string[]) => Promise<string | null>;
 }
 
 export interface ToolExecutionEvent {
@@ -174,7 +176,9 @@ export class GramatizerEngine {
               argumentsText,
             });
 
-            const toolResult = await this.tools.executeToolCall(toolCall);
+            const toolResult = await this.tools.executeToolCall(toolCall, {
+              askChoice: callbacks.askChoice,
+            });
 
             callbacks.onToolEvent?.({
               stage: "completed",
@@ -212,6 +216,13 @@ export class GramatizerEngine {
   dispose(): void {
     this.abortController?.abort();
     this.abortController = null;
+  }
+
+  /** Reset conversation history and abort any in-flight request */
+  clearHistory(): void {
+    this.abortController?.abort();
+    this.abortController = null;
+    this.conversationHistory = [];
   }
 
   // ─── Private helpers ────────────────────────────────────────────────────────

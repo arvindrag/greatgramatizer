@@ -16,6 +16,7 @@ Use these tools when needed:
 2. read_file
 3. write_file
 4. append_to_file
+5. ask_question — ask the user a multiple-choice question (provide `question` and a `choices` array of 2–6 short options); the user clicks one and that selection is returned. Use when you need the user to pick between specific options before continuing.
 
 ## Tool usage policy
 
